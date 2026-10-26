@@ -164,29 +164,46 @@ internal sealed class MonitorWindow
     // A single graph carries BOTH series overlaid on one shared Y-scale: cool-blue download,
     // warm-orange upload. A fully-transparent background lets the window's translucent fill
     // and the desktop gradient show through the waveform area.
-    // A bidirectional Braille sparkline: download grows UP, upload grows DOWN from a shared centre
-    // baseline (the natural shape for a network monitor). Fed via SetBidirectionalData each frame.
-    private SparklineControl NetGraph()
+    // A split Braille area chart: download grows UP, upload grows DOWN from a shared
+    // centre line (the natural shape for a network monitor). Each half scales to its
+    // own rolling peak, so a small upload stays readable beside a large download.
+    // Fed from the full history each frame and resampled to the plot width.
+    private ChartControl NetGraph()
     {
         var p = Palette.Current(_ws);
-        return Controls.Sparkline()
-        .WithMode(SparklineMode.BidirectionalBraille)
-        .WithMaxValue(GraphMaxBytesPerSec)          // download (primary, upward) scale
-        .WithSecondaryMaxValue(GraphMaxBytesPerSec)  // upload (secondary, downward) scale
-        // Per-height gradient (vertical colour interpolation): dim near the centre baseline,
-        // bright at the peaks — so amplitude reads as glow. Hues resolve from the active theme.
-        .WithGradient(SharpConsoleUI.Helpers.ColorGradient.FromColors(
-            p.Download.Shade(0.5), p.Download))      // download: dim → bright (theme primary)
-        .WithSecondaryGradient(SharpConsoleUI.Helpers.ColorGradient.FromColors(
-            p.Upload.Shade(0.5), p.Upload))          // upload: dim → bright (theme secondary)
-        .WithBackgroundColor(new Color(0, 0, 0, 0)) // transparent — window/desktop shows through
-        .WithBaseline(true, position: TitlePosition.Bottom)
-        .WithHeight(GraphHeight)                    // large: the centrepiece
-        .WithAutoFitDataPoints(true)                // resample to fill the full graph width
-        .WithName("net")
-        .WithAlignment(HorizontalAlignment.Stretch)
-        .WithMargin(1, 0, 1, 0)
-        .Build();
+
+        var c = new ChartControl
+        {
+            Name = "net",
+            PlotType = ChartPlotType.Area,
+            RenderMode = ChartRenderMode.Braille,
+            SplitView = true,                        // download up, upload down
+            ShowCentreAxis = true,                   // the zero line the two grow from
+            CentreAxisCaption = " B/s ",             // what the line measures
+            ShowCentreAxisValue = true,              // and the value at its far end
+            ResampleToWidth = true,                  // 512 samples into the width
+            PlotBackground = new Color(0, 0, 0, 0),  // window/desktop shows through
+            PlotHeight = GraphHeight,
+            XAxis = { ShowLabels = false },
+            YAxis = { ShowLabels = false, Min = 0, Max = GraphMaxBytesPerSec },
+            LowerAxis = { Min = 0, Max = GraphMaxBytesPerSec },
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Margin = new Margin(1, 0, 1, 0),
+        };
+
+        // Per-height gradient: dim near the centre, bright at the peaks, hues
+        // from the active theme - exactly what the sparkline did.
+        var down = c.AddSeries("down", p.Download);
+        down.Gradient = SharpConsoleUI.Helpers.ColorGradient.FromColors(
+            p.Download.Shade(0.5), p.Download);
+        down.GradientAxis = ChartGradientAxis.Y;
+
+        var up = c.AddSeries("up", p.Upload);
+        up.Gradient = SharpConsoleUI.Helpers.ColorGradient.FromColors(
+            p.Upload.Shade(0.5), p.Upload);
+        up.GradientAxis = ChartGradientAxis.Y;
+
+        return c;
     }
 
     private static SparklineControl Spark() => Controls.Sparkline()
@@ -354,14 +371,16 @@ internal sealed class MonitorWindow
 
             // Bidirectional sparkline: download upward (primary), upload downward (secondary), from the
             // full recent history. Rescale each side to its own rolling peak so both stay readable.
-            var g = window.FindControl<SparklineControl>("net");
+            var g = window.FindControl<ChartControl>("net");
             if (g != null)
             {
                 double[] down = _state.DownHistory();
                 double[] up = _state.UpHistory();
-                g.SetBidirectionalData(down, up);
-                g.MaxValue = Math.Max(down.DefaultIfEmpty(0).Max(), 1024);          // ≥ 1 KB/s floor
-                g.SecondaryMaxValue = Math.Max(up.DefaultIfEmpty(0).Max(), 1024);
+                g.Series[0].SetValues(down);
+                g.Series[1].SetValues(up);
+                g.YAxis.Max = Math.Max(down.DefaultIfEmpty(0).Max(), 1024);         // >= 1 KB/s floor
+                g.LowerAxis.Max = Math.Max(up.DefaultIfEmpty(0).Max(), 1024);
+                g.Invalidate(SharpConsoleUI.Invalidation.Repaint);
             }
             window.FindControl<SparklineControl>("spark")?.AddDataPoint(s.DownBytesPerSec);
             window.FindControl<MarkupControl>("stats")?.SetContent(CurrentStatLines());
