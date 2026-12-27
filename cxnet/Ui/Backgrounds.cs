@@ -96,19 +96,38 @@ internal static class Backgrounds
         const double spawnChance = 0.04;
         const string glyphs = "ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾖﾗﾘﾙﾚﾛﾜﾝ0123456789";
 
+        // How often the rain steps, in wall-clock time. The callback is invoked
+        // far more often than this - the desktop repaints whenever the frame does,
+        // and a busy UI renders more - so the step is driven by elapsed time rather
+        // than by being called. Without this the rain speeds up while a window is
+        // dragged, which is exactly how fast the UI happens to be working.
+        const double stepMs = 70.0;
+
         int[]? heads = null;
         int[]? speeds = null;
         int[]? cooldowns = null;
         char[,]? chars = null;
         Random? rng = null;
         int lastW = 0, lastH = 0;
+        TimeSpan lastElapsed = TimeSpan.Zero;
+        double stepBudget = 0;
 
         return new DesktopBackgroundConfig
         {
             AnimationIntervalMs = 70,
-            PaintCallback = (buffer, width, height, _) =>
+            PaintCallback = (buffer, width, height, elapsed) =>
             {
                 rng ??= new Random();
+
+                // Time since the previous paint, however long ago that was. A pause
+                // is not repaid all at once: the budget caps at a few steps, so a
+                // stalled second does not arrive in a single lurch.
+                var sinceLast = elapsed - lastElapsed;
+                lastElapsed = elapsed;
+                stepBudget = Math.Min(stepBudget + sinceLast.TotalMilliseconds, stepMs * 3);
+
+                int steps = (int)(stepBudget / stepMs);
+                stepBudget -= steps * stepMs;
 
                 if (heads == null || width != lastW || height != lastH)
                 {
@@ -133,32 +152,41 @@ internal static class Backgrounds
                     for (int x = 0; x < width; x++)
                         buffer.SetCell(x, y, new Cell(' ', Color.Black, Color.Black));
 
+                // Advance the simulation by however many whole steps are owed.
+                // Drawing happens once per call below whatever the state did, so a
+                // frame owing no step still paints and one owing three catches up.
+                for (int step = 0; step < steps; step++)
+                {
+                    for (int col = 0; col < width; col++)
+                    {
+                        if (heads![col] >= 0)
+                        {
+                            if (cooldowns![col] <= 0)
+                            {
+                                heads[col] += speeds![col];
+                                cooldowns[col] = speeds[col] > 1 ? 0 : 1;
+                            }
+                            else
+                            {
+                                cooldowns[col]--;
+                            }
+
+                            if (heads[col] - trailLength >= height)
+                                heads[col] = -1;
+                        }
+                        else if (rng.NextDouble() < spawnChance)
+                        {
+                            heads[col] = 0;
+                            speeds![col] = rng.Next(1, 3);
+                            cooldowns![col] = 0;
+                            for (int y = 0; y < height; y++)
+                                chars![y, col] = glyphs[rng.Next(glyphs.Length)];
+                        }
+                    }
+                }
+
                 for (int col = 0; col < width; col++)
                 {
-                    if (heads![col] >= 0)
-                    {
-                        if (cooldowns![col] <= 0)
-                        {
-                            heads[col] += speeds![col];
-                            cooldowns[col] = speeds[col] > 1 ? 0 : 1;
-                        }
-                        else
-                        {
-                            cooldowns[col]--;
-                        }
-
-                        if (heads[col] - trailLength >= height)
-                            heads[col] = -1;
-                    }
-                    else if (rng.NextDouble() < spawnChance)
-                    {
-                        heads[col] = 0;
-                        speeds![col] = rng.Next(1, 3);
-                        cooldowns![col] = 0;
-                        for (int y = 0; y < height; y++)
-                            chars![y, col] = glyphs[rng.Next(glyphs.Length)];
-                    }
-
                     if (heads![col] < 0) continue;
 
                     for (int i = 0; i < trailLength; i++)
